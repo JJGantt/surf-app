@@ -39,7 +39,8 @@ hub stays behind its password.
 ## Building
 
 **Build on the Mac first.** `tools/testflight.sh` archives, signs and uploads to TestFlight from
-the owner's Mac in about three minutes. It signs as Xcode does, from the login keychain; profiles come
+the owner's Mac in about three minutes. It signs as Xcode does, the distribution identity from the Mac's `signing.keychain`
+(claude-config `mac/bin/signing-keychain`, which the script runs first); profiles come
 from the App Store Connect API key, not an Xcode account login. The simulator build proves the plists, the icon and
 the watch embedding without signing anything:
 

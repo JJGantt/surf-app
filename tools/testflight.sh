@@ -2,7 +2,7 @@
 # Build Gnarcast on THIS Mac and upload it to TestFlight — the first path. The GitHub workflow
 # (.github/workflows/testflight.yml) is the same build on a rented Mac, for when this one is away.
 #
-# Signs the way Xcode does, from the login keychain; profiles are fetched or made with the App Store
+# Signs the way Xcode does (development from the login keychain, distribution from signing.keychain); profiles are fetched or made with the App Store
 # Connect API key, not an Xcode account login, and distribution signing happens in Apple's cloud.
 #
 # The build number is the time (YYYYMMDD.HHMM): TestFlight needs it higher than the last upload, and a
@@ -16,6 +16,8 @@ TEAM=XMH4AVFC78
 BUILD="$(date -u +%Y%m%d.%H%M)"
 OUT="$(mktemp -d)"
 
+# Export signs with the team distribution key, which only signing.keychain lets codesign use unprompted.
+"$HOME/repos/claude-config/mac/bin/signing-keychain"
 xcodegen generate >/dev/null
 
 AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$K/AuthKey_$KEY_ID.p8"
