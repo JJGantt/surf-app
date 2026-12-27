@@ -1,39 +1,21 @@
+import SurfCore
 import SwiftUI
 import WatchKit
 
+/// The feed is read when the app comes to the front and on a tap. No timer, and nothing to sign in to: the hub
+/// serves the surf feed publicly. The phone's page is the live view; this is the glance.
 @main
 struct GnarcastWatchApp: App {
-    @StateObject private var model = Model()
+    @StateObject private var glance = Glance(log: FailureLog(place: "watch"))
     @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
         WindowGroup {
-            LiveView(model: model)
-                .onChange(of: phase) { _, p in if p == .active { model.refresh() } }
-                .task { model.refresh() }
-                // The system clock sits over the top right corner of every watch app. This is the only
-                // switch the SDK offers for it, and it is underscored, so it may simply do nothing.
+            LiveView(glance: glance)
+                .onChange(of: phase, initial: true) { _, p in if p == .active { glance.today() } }
+                // The system clock sits over the top right corner of every watch app. This hides it
+                // (~/CLAUDE.md § Apple Watch apps); it is underscored, so a watchOS release can end that.
                 ._statusBarHidden(true)
-        }
-    }
-}
-
-// ---- the feed ---------------------------------------------------------------------------------------
-
-/// Read when the app comes to the front. No timer, and nothing to sign in to: the hub serves the surf
-/// feed publicly. The phone's page is the live view; this is the glance.
-@MainActor
-final class Model: ObservableObject {
-    @Published var live: Live?
-    @Published var failed = false
-    @Published var loading = false
-
-    func refresh() {
-        loading = true
-        Task {
-            do { live = try await Hub.live(); failed = false }
-            catch { failed = true }
-            loading = false
         }
     }
 }
@@ -257,20 +239,10 @@ struct EdgeDial: View {
 /// the live readings, or the whole forecast as a grid. Neither touches the other, so you can be on
 /// Thursday in either pane and on either pane for any day.
 struct LiveView: View {
-    @ObservedObject var model: Model
-    @State private var crown: Double = 0
-    @State private var day = 0
-    /// DETENTS PER DAY, and it is what sets the crown's speed. Bound straight to the day index, ten
-    /// days is the crown's entire travel and a flick lands three days from the one you wanted.
-    private static let perDay = 4.0
-    /// THE GRID IS THE MIDDLE PANE AND THE DEFAULT: the week is the question the app is opened with,
-    /// and both of the others hang off it — the day's own detail to the LEFT, the rain to the RIGHT.
-    ///
-    /// WAVE HEIGHT IS ALWAYS PAIRED WITH THE RATING. The ring's second band and the grid's second
-    /// band are the same measure, or the two panes mean different things by the same blue. That is
-    /// why rain is a pane of its own rather than a band on the dial.
-    @State private var pane = 1
-    private static let panes = 3
+    @ObservedObject var glance: Glance
+    // WAVE HEIGHT IS ALWAYS PAIRED WITH THE RATING. The ring's second band and the grid's second band are
+    // the same measure, or the two panes mean different things by the same blue. That is why rain is a pane
+    // of its own rather than a band on the dial.
     /// How wide a pane is, and it is the width of the CLEAR MIDDLE — the ring's hourly figures sit
     /// about 45 points in from each edge, so anything wider paints over them as it slides past.
     private static let paneW: CGFloat = 128
@@ -278,15 +250,18 @@ struct LiveView: View {
     @AppStorage("showNumbers") private var showNumbers = true
 
     var body: some View {
-        let days = model.live?.days ?? []
-        let i = min(day, max(0, days.count - 1))
+        let days = glance.days
+        let i = glance.day
         ZStack {
-            if let l = model.live, !days.isEmpty {
+            if let l = glance.live, !days.isEmpty {
                 // NO SPOKE ACROSS ANY HOUR IS WHAT SAYS THE RING IS NOT TODAY'S. Nothing writes it in
                 // words, and a label is the wrong instrument for it whatever it says: a word anywhere
                 // near the middle is read as qualifying those numbers. A clock hand pointing at no
                 // hour already means these are not the hours you are in.
                 EdgeDial(day: days[i], at: days[i].today ? l.now_hour : nil, numbers: showNumbers)
+                    // DIMMED UNTIL WHAT IT SHOWS HAS JUST BEEN READ: while a read is under way, and after one
+                    // that failed, when these are the last readings and not the current ones.
+                    .opacity(glance.reading == .idle ? 1 : 0.45)
                 // THE PANES PAN. All three are laid out side by side and the row is offset to bring
                 // one into view, so a swipe drags the next one in from the edge rather than swapping
                 // it in place — which is what says they sit beside each other rather than being three
@@ -302,12 +277,17 @@ struct LiveView: View {
                     }
                     .frame(width: Self.paneW)
                 }
-                .frame(width: Self.paneW * 3)
-                .offset(x: CGFloat(1 - pane) * Self.paneW)
+                .frame(width: Self.paneW * CGFloat(Glance.panes))
+                .offset(x: CGFloat(1 - glance.pane) * Self.paneW)
                 .frame(width: Self.paneW)
                 .clipped()
-                .animation(.easeOut(duration: 0.22), value: pane)
-            } else if model.loading {
+                .animation(.easeOut(duration: 0.22), value: glance.pane)
+                if glance.reading == .failed {
+                    Image(systemName: "wifi.exclamationmark").font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.orange).padding(3).background(.black, in: Circle())
+                        .offset(y: 70)
+                }
+            } else if glance.reading != .failed {
                 ProgressView()
             } else {
                 Image(systemName: "wifi.exclamationmark").font(.title2).foregroundStyle(.secondary)
@@ -320,16 +300,14 @@ struct LiveView: View {
         // aimed, and its own haptic fires on every one of them — four clicks for one day, so the
         // feel and the picture disagree. Turned off, and one click played at the moment the day
         // actually changes.
-        .digitalCrownRotation($crown, from: 0, through: Double(max(1, days.count - 1)) * Self.perDay,
+        .digitalCrownRotation($glance.crown, from: 0, through: glance.crownEnd,
                               by: 1, sensitivity: .low, isContinuous: false, isHapticFeedbackEnabled: false)
         // The green crown indicator that slides in on every turn. It is a scroll position, and there
         // is nothing here to scroll — the day it is choosing is already said by the ring and the grid.
         .digitalCrownAccessory(.hidden)
-        .onChange(of: crown) { _, v in
-            let d = Int((v / Self.perDay).rounded())
-            guard d != day else { return }
-            day = d
-            WKInterfaceDevice.current().play(.click)
+        .onChange(of: glance.day) { _, _ in
+            // Zero exactly is the jump back to today, which the crown did not make.
+            if glance.crown != 0 { WKInterfaceDevice.current().play(.click) }
         }
         // THREE GESTURES ON ONE VIEW, AND THE ORDER THEY RESOLVE IN IS THE WHOLE POINT. A plain
         // `.onTapGesture` beside `.onLongPressGesture` loses most first taps: the long press claims
@@ -343,23 +321,12 @@ struct LiveView: View {
         // A swipe rather than a TabView, still: the crown is bound to this view and watchOS's paging
         // styles want it for themselves.
         .simultaneousGesture(DragGesture(minimumDistance: 18).onEnded { g in
-            guard abs(g.translation.width) > abs(g.translation.height),
-                  abs(g.translation.width) > 28 else { return }
-            pane = min(Self.panes - 1, max(0, pane + (g.translation.width < 0 ? 1 : -1)))
+            glance.swiped(width: g.translation.width, height: g.translation.height)
         })
         // Back to today, and never a change of pane: the pane stays where the user put it.
         .gesture(ExclusiveGesture(
-            TapGesture().onEnded { today(); model.refresh() },
+            TapGesture().onEnded { glance.today() },
             LongPressGesture(minimumDuration: 0.6).onEnded { _ in showNumbers.toggle() }))
-        .onChange(of: model.live?.generated_at) { _, _ in today() }
-    }
-
-    /// IT OPENS ON TODAY, always — `days[0]`. Late in the evening that is a ring whose twelve hours
-    /// have all been and gone, and it is still the day to open on: the crown is one turn away from
-    /// tomorrow, and a face that silently shows a different day than the one you asked for is worse
-    /// than one showing a finished day honestly.
-    private func today() {
-        day = 0; crown = 0
     }
 
     /// The day's own pane: what is MEASURED when the crown is on today, and that day's forecast when
@@ -373,10 +340,9 @@ struct LiveView: View {
     @ViewBuilder private func summary(_ d: Live.Day) -> some View {
         let hs = d.hours
         let lo = hs.compactMap(\.ft_exact).min(), hi = hs.compactMap(\.ft_exact).max()
-        let best = hs.max(by: { rank($0.rating) < rank($1.rating) })
         let midday = hs.first(where: { $0.h == 12 }) ?? hs.first
         VStack(spacing: 2) {
-            Text(Self.weekday(d.date)).font(.system(size: 13, weight: .heavy))
+            Text(FeedDate.weekday(d.date)).font(.system(size: 13, weight: .heavy))
                 .foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(lo == nil ? "—" : (lo == hi ? trim(lo) : "\(trim(lo))-\(trim(hi))"))
@@ -384,7 +350,7 @@ struct LiveView: View {
                     .lineLimit(1).minimumScaleFactor(0.6)
                 Text("ft").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
             }
-            if let b = best {
+            if let b = d.best {
                 Text(b.rating).font(.system(size: 11, weight: .heavy)).foregroundStyle(Color(hex: b.color))
                     .lineLimit(1).minimumScaleFactor(0.7)
             }
@@ -401,7 +367,7 @@ struct LiveView: View {
     }
 
     /// EVERY DAY AT ONCE: the rating grid, the height grid under it on the heat map's blue, and the
-    /// water across the same columns. A day is a COLUMN and an hour a row, 6am at the top, which is
+    /// water across the same columns. A day is a COLUMN and an hour a row, 6am at the bottom, which is
     /// the hub's own heat map turned to fit a square screen.
     ///
     /// The day the ring is on is marked by a line straight down its column, through all three — that
@@ -415,7 +381,7 @@ struct LiveView: View {
             // than widened there, because a wider gap stops being a seam and becomes a bar drawn
             // across the data.
             let weekGap: CGFloat = 1
-            let sundays = days.indices.filter { $0 > 0 && Self.isSunday(days[$0].date) }
+            let sundays = days.indices.filter { $0 > 0 && FeedDate.isSunday(days[$0].date) }
             let cw = (size.width - CGFloat(sundays.count) * weekGap) / CGFloat(n)
             let x = { (i: Int) in
                 CGFloat(i) * cw + CGFloat(sundays.filter { $0 <= i }.count) * weekGap
@@ -431,7 +397,7 @@ struct LiveView: View {
             // THE SELECTED DAY IS ITS LETTER IN WHITE, and nothing marks today: the grid always
             // starts at today, so the first column says it without ink.
             for (i, d) in days.enumerated() {
-                let l = String(Self.weekday(d.date).prefix(1))
+                let l = String(FeedDate.weekday(d.date).prefix(1))
                 let on = i == selected
                 ctx.draw(Text(l).font(.system(size: 8, weight: on ? .heavy : .semibold))
                             .foregroundColor(on ? .white : .secondary),
@@ -508,7 +474,7 @@ struct LiveView: View {
         Canvas { ctx, size in
             let n = max(1, w.cols.count)
             let weekGap: CGFloat = 1, over: CGFloat = 0.6
-            let sundays = w.cols.indices.filter { $0 > 0 && Self.isSunday(w.cols[$0]) }
+            let sundays = w.cols.indices.filter { $0 > 0 && FeedDate.isSunday(w.cols[$0]) }
             let cw = (size.width - CGFloat(sundays.count) * weekGap) / CGFloat(n)
             let x = { (i: Int) in
                 CGFloat(i) * cw + CGFloat(sundays.filter { $0 <= i }.count) * weekGap
@@ -522,18 +488,16 @@ struct LiveView: View {
             // which is a heat map's worth of colour even if it is not a row anyone counts.
             let ch = (size.height - headH - footH) / 24
             let y = { (h: Int) in headH + CGFloat(23 - h) * ch }
-            let byDate = Dictionary(uniqueKeysWithValues: days.map { ($0.date, $0) })
             for (i, date) in w.cols.enumerated() {
                 let on = date == selected
-                ctx.draw(Text(String(Self.weekday(date).prefix(1)))
+                ctx.draw(Text(String(FeedDate.weekday(date).prefix(1)))
                             .font(.system(size: 8, weight: on ? .heavy : .semibold))
                             .foregroundColor(on ? .white : .secondary),
                          at: CGPoint(x: x(i) + cw / 2, y: headH / 2))
                 let dx = (i + 1 < n && !sundays.contains(i + 1)) ? over : 0
-                var peak: Int? = nil
-                for h in 0..<24 {
-                    guard let v = w.level(date: date, hour: h) else { continue }
-                    peak = max(peak ?? 0, v)
+                let levels = w.levels(column: i)
+                for (h, level) in levels.enumerated() {
+                    guard let v = level else { continue }
                     let dy: CGFloat = h > 0 ? over : 0
                     ctx.fill(Path(CGRect(x: x(i), y: y(h), width: cw + dx, height: ch + dy)),
                              with: .color(Color(hex: w.colors[v])))
@@ -542,7 +506,7 @@ struct LiveView: View {
                 // THE CHANCE IS BLUE and the temperatures are not, which is what tells the two rows
                 // apart before either is read. The hairline under them says the same thing again for
                 // anyone who reads down a column rather than across a row.
-                if let p = peak {
+                if let p = levels.compactMap({ $0 }).max() {
                     ctx.draw(Text("\(w.percent(p))").font(.system(size: 8, weight: on ? .heavy : .semibold))
                                 .foregroundColor(Color(red: 0.36, green: 0.74, blue: 0.9)
                                                     .opacity(on ? 1 : 0.8)),
@@ -551,7 +515,7 @@ struct LiveView: View {
                 // THE AIR, high over low. Two figures with no units and no labels: on a column already
                 // headed by its day and footed by a rain chance, a bigger number over a smaller one in
                 // the seventies is not going to be read as anything else.
-                if let d = byDate[date] {
+                if let d = days.first(where: { $0.date == date }) {
                     if let hi = d.air_hi {
                         ctx.draw(Text("\(hi)").font(.system(size: 8, weight: on ? .heavy : .semibold))
                                     .foregroundColor(.white.opacity(on ? 1 : 0.85)),
@@ -588,31 +552,6 @@ struct LiveView: View {
             }
         }
         .frame(width: 118, height: 126)
-    }
-
-    /// A week boundary the reader can count from. Sunday is 1 in every Gregorian calendar here.
-    static func isSunday(_ date: String) -> Bool {
-        guard let d = dayFmt.date(from: date) else { return false }
-        return Calendar(identifier: .gregorian).component(.weekday, from: d) == 1
-    }
-
-    /// Surfline's own order, worst to best, for picking a day's best hour.
-    private func rank(_ r: String) -> Int {
-        ["VERY_POOR", "POOR", "POOR_TO_FAIR", "FAIR", "FAIR_TO_GOOD", "GOOD", "GOOD_TO_EPIC", "EPIC"]
-            .firstIndex(of: r) ?? 0
-    }
-
-    private static let dayFmt: DateFormatter = {
-        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; return f
-    }()
-    /// THE WEEKDAY IS NOT ENOUGH over ten days — Friday comes round twice — so the date rides with
-    /// it, and with its month, because the span crosses one.
-    private static let weekdayFmt: DateFormatter = {
-        let f = DateFormatter(); f.dateFormat = "EEE M/d"; return f
-    }()
-    static func weekday(_ date: String) -> String {
-        guard let d = dayFmt.date(from: date) else { return date }
-        return weekdayFmt.string(from: d).uppercased()
     }
 
     /// The middle: the wind now, then the sea under it. What is MEASURED is big, and it says as little
@@ -677,7 +616,7 @@ struct LiveView: View {
                     .lineLimit(1).minimumScaleFactor(0.6)
                 // The water reads at the same size as the sea and the swell, because it is the third
                 // thing worth knowing and not a caption on them. Its COLOUR is the wetsuit scale the
-                // hub computes (`waterColor` in server.js), cold blue to warm orange, so the number
+                // hub computes (`waterColor`, server/routes/surf.js), cold blue to warm orange, so the number
                 // says how warm before it is read.
                 if let w = s.water_f {
                     Text("\(whole(w))°").font(.system(size: 12, weight: .semibold))

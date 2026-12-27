@@ -1,5 +1,11 @@
 # Open work
 
+## Not checked, not covered
+
+- A watch app crash is reported by nothing: watchOS has no MetricKit.
+- The gestures and the drawing are not tested on the screen; what each press does is (`SurfCore`, `Presses`).
+- The dimmed ring, the failed mark and the phone page's recovery are to be looked at on the devices.
+
 ## The short-term model
 
 Surfline's model covers days and is hours stale by the time it matters — the forecast in hand at 5am

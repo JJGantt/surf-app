@@ -6,12 +6,34 @@ The phone shows the hub's `/surf` page; the watch draws `/api/surf/live` nativel
 payload, so a change to what that payload MEANS — a new field, a blended value replacing two, a label
 that moves — is one change across both, in the same commit. Shipping it to one surface first is how they drift.
 
-The same rule reaches the hub: the payload is built in `status-hub/server.js` (`surfLive`), so a field
-added there is added to `Shared/Hub.swift` and drawn in both places, or it is not added yet.
+The same rule reaches the hub: the payload is built in status-hub `server/routes/surf.js` (`surfLive`), so a
+field added there is added to `SurfCore/Sources/SurfCore/Live.swift` and drawn in both places, or it is not
+added yet. `Live` declares only what the watch draws, because a declared field that goes missing makes the whole
+feed unreadable.
+
+## Rules live in SurfCore, views do not have any
+
+`SurfCore/` is a Swift package with everything that decides something: the feed, which read wins, the crown and
+the swipe, the complication's timeline, the phone page's recovery and the failure log. It imports no UI, so
+`cd SurfCore && swift test` runs it on any Mac in seconds, and CI (`.github/workflows/tests.yml`) on every push.
+A control's rule goes there with a test that presses it while the network never answers.
+
+## Failures
+
+Every failure goes to the hub's `POST /api/surf/log` (`FailureLog`), which reports it to the ops responder. Lines
+wait on disk until the hub has them. **That route is public**, since this app has no credential and a public repo
+can hold none, so it takes an event name from the hub's list and numbers, never text: a new `log.add("…")` needs its
+sentence in status-hub `server/lib/surflog.js` `EVENTS`, or it arrives as an unlisted failure.
+
+- The feed, on the watch and in the complication: no answer, a refusal, or a body that does not decode. No
+  connection at all is sent as a warning, which is counted and not raised.
+- The phone's page: a load that failed (`PageLoader` tries again after 5 s, doubling to 5 minutes, and at once when
+  the app or the network comes back), a web process iOS ended, a script error on it, and the app's crashes and
+  hangs (MetricKit). A watch app crash reports nothing here: watchOS has no MetricKit.
 
 ## Everything is computed by the hub
 
-Colours, labels, compass points, the hours strip. The apps lay values out and never derive one — the
+Colours, labels, compass points, where a rating sits on its scale (`rating_rank`). The apps lay values out and never derive one — the
 same rule status-hub works by, and for the same reason: two surfaces that each do their own arithmetic
 end up disagreeing about the same number.
 
@@ -27,16 +49,11 @@ the pixels back, not assumed. So the only test is the wrist: too large a radius 
 corner, pulling away from the bezel diagonally while still hugging it along the straights. It is not a clock either: the whole way
 round is 6am to 6pm, 6am at the bottom, up the left, noon at the top, down the right to 6pm, because
 that is the day worth surfing. The hub sends every day of the forecast (`days` in `surfLive`), each
-one those twelve hours, plus that day's water at local noon for the grid pane's plot. Outside in: the RATING band, the RAIN band, then two numbers an hour — the height that breaks, to a
+one those twelve hours, plus that day's water at local noon for the grid pane's plot. Outside in: the RATING band, the wave HEIGHT band, then two numbers an hour — the height that breaks, to a
 decimal, and the wind, bare because its colour is its direction.
 
-THE INNER BAND IS RAIN, NOT WAVE HEIGHT. The height is already written as a figure at every hour, so a
-band repeating it spends the ring's second ring saying the same thing twice; rain is the one thing on
-the feed that nothing else on this face carries. It comes from the hub's weather card verbatim
-(`weather.pop`, one base-36 character an hour indexing `weather.colors`, `.` for no reading), so the
-watch and the hub cannot disagree about a colour. Two consequences to expect rather than debug: the
-rain runs SEVEN days where the surf runs ten, so the last days of the ring have no inner band, and
-hours already past carry no reading either, which is why this morning's early hours are bare.
+THE INNER BAND IS WAVE HEIGHT, on the heat map's own blue, the same measure as the grid pane's second band: the
+two panes must not mean different things by one blue. Rain has a pane of its own.
 The exact height earns its place because Surfline's range is coarse: a whole morning reads `1-2 ft`
 while the raw numbers climb 1.5, 1.6, 1.5 through it. Swell PERIOD is not drawn per hour — it moves a
 median of one second across a daylight day here, and 10-12s and 12-20s hours rate the same, so twelve
@@ -122,8 +139,14 @@ PHONE's timezone, so a spoke placed locally lands on the wrong hour the moment t
 THE CROWN'S SPEED IS ITS RANGE. Bound straight to the day index, ten days is the crown's whole travel
 and a flick lands three days from the one you wanted; `perDay` gives each day four detents. The day
 label carries its DATE as well as its weekday (`FRI 9/25`), because Friday comes round twice in ten
-days and the span crosses a month. A long press hides the edge numbers for the bands alone; a tap refreshes and goes back to today —
-never changing the pane, which stays where the user put it.
+days and the span crosses a month. A long press hides the edge numbers for the bands alone; a tap goes back to
+today at once and reads the feed again behind it, never changing the pane, which stays where the user put it.
+
+THE RING IS DIMMED UNTIL WHAT IT SHOWS HAS JUST BEEN READ: while a read is under way, which is how a tap shows
+it was taken, and after one that failed, with a small `wifi.exclamationmark` under the pane. The last readings
+stay up either way. The newest read wins: an older answer or failure landing late changes nothing, and the jump to
+today happens on the press, never when the answer lands, which would take the crown away from a day picked
+meanwhile. All of it is `Glance` in SurfCore.
 
 THE GESTURES' RESOLUTION ORDER IS LOAD-BEARING. A plain `.onTapGesture` beside `.onLongPressGesture`
 loses most FIRST taps: the long press claims the touch and waits out its duration before anything else
@@ -141,18 +164,15 @@ h * ch` in cards/surf.js). Running it the other way makes the two panes of one s
 which end of the day is which, which is exactly how it reads as upside down.
 
 ONE CONTINUOUS FIELD OF COLOUR. Cells touch; the only gaps are the two that carry meaning — before
-each SUNDAY so a week is countable, and at NOON so the middle of the day is findable without counting
-rows. A gap everywhere is a grid ruled in black; a gap in two places is a pair of landmarks. Each
-column is headed by its weekday letter, today's in full white.
+each SUNDAY so a week is countable, and between the rating band and the height band. A gap everywhere is a grid
+ruled in black. Each column is headed by its weekday letter, the crown's day in full white.
 
 THE WATER'S RANGE IS WRITTEN IN THE BLANK at the right, high and low. The marine model stops a few
 days short of the surf forecast, so the last columns carry no line — and a line with no scale beside
 it says only that the water changed, not to what.
 
-THE CROWN'S DAY IS OUTLINED, NOT STRUCK THROUGH. A line down the middle of a column covers the cells
-it is pointing at and reads as an artefact of the drawing; a box round the column says selected and
-leaves every cell visible. That box is the only thing tying this pane to the crown, since the ring is
-out behind the numbers at the edge.
+THE CROWN'S DAY IS A WHITE LINE DOWN ITS COLUMN, through both bands and the water, with its letter in white. It
+is the only thing tying this pane to the crown, since the ring is out behind the numbers at the edge.
 
 `days` is ONE array and it is both the ring and the grid, so the two cannot disagree about a day.
 
@@ -216,6 +236,10 @@ Check it in the simulator rather than guessing, which takes about a minute:
 - A **COMPLICATION** (`Widget` + `StaticConfiguration`) is a view of OURS on the watch face, so this
   is where a reading goes: the rating as colour with the height inside it, in the same grammar as the
   app's own ring. Four families — circular, corner, rectangular, inline.
+
+ONE READ COVERS THE REST OF THE DAY (`FaceTimeline`, SurfCore): an entry an hour, so the face turns to the
+right hour between refreshes. A refresh that fails keeps what the last good one drew, for six hours, and asks
+again in 30 minutes.
 
 THE COMPLICATION REFRESHES HOURLY, and that is a budget rather than a preference: watchOS grants a
 complication a small number of background refreshes a day and refuses the rest, so asking every few

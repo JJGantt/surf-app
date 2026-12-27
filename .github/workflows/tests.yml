@@ -1,0 +1,21 @@
+name: tests
+
+on:
+  # A push that changes only Markdown has nothing for the suite to check.
+  push:
+    branches: [main]
+    paths-ignore: ['**/*.md']
+  pull_request:
+    paths-ignore: ['**/*.md']
+
+permissions:
+  contents: read
+
+jobs:
+  surf-core:
+    # The app's rules as a plain Swift package (SurfCore), which needs no simulator and no signing. On the
+    # Intel image, because GitHub's arm64 macOS pool runs out of capacity for hours at a time.
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift test --package-path SurfCore

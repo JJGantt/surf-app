@@ -5,8 +5,8 @@ import AppIntents
 enum SurfTarget: String, AppEnum {
     case face
 
-    static var typeDisplayRepresentation: TypeDisplayRepresentation = "Gnarcast"
-    static var caseDisplayRepresentations: [SurfTarget: DisplayRepresentation] = [.face: "Surf"]
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Gnarcast"
+    static let caseDisplayRepresentations: [SurfTarget: DisplayRepresentation] = [.face: "Surf"]
 }
 
 /// Opens the watch app. IT LIVES IN `Shared/` DELIBERATELY, so it compiles into the WATCH APP as well
@@ -17,7 +17,7 @@ enum SurfTarget: String, AppEnum {
 /// And it is an `OpenIntent`, not a plain `AppIntent` with `openAppWhenRun`. That is the shape a
 /// launching control takes; the flag alone does not carry a control to its app.
 struct OpenSurfIntent: OpenIntent {
-    static var title: LocalizedStringResource = "Surf"
+    static let title: LocalizedStringResource = "Surf"
 
     @Parameter(title: "Target") var target: SurfTarget
 
