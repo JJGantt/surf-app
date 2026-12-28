@@ -26,6 +26,10 @@ private func live(days: Int = 3, now: Double = 12.5, hours: [String] = (6..<18).
         #expect(throws: FeedError.unreadable) { try Hub.decode(Data("<html>".utf8), status: 200) }
     }
 
+    @Test func aFeedWithNoDaysIsAFailure() {
+        #expect(throws: FeedError.empty) { try live(days: 0) }
+    }
+
     @Test func bestIsTheHighestRatedHourEarliestFirst() throws {
         let day = try live(hours: [hour(6, rank: 2), hour(7, rank: nil), hour(8, rank: 4), hour(9, rank: 4), hour(10, rank: 3)]).days[0]
         #expect(day.best?.h == 8)
@@ -134,6 +138,22 @@ private actor Reads {
         #expect(g.reading == .failed && g.live != nil)
     }
 
+    @Test func aFeedWithNoDaysKeepsTheOldReadingsAndIsReported() async throws {
+        let hub = FakeHub(204), r = Reads()
+        let log = FailureLog(place: "watch", file: URL.temporaryDirectory.appending(path: "surf-\(UUID().uuidString)/log.json")) { await hub.take($0) }
+        let g = Glance(log: log) { try await r.next() }
+        g.today(); await r.until(1); await r.answer(0, .success(try live(now: 9))); await g.settled()
+        g.today(); await r.until(2); await r.answer(1, Result { try live(days: 0) }); await g.settled()
+        #expect(g.reading == .failed && g.live?.now_hour == 9 && g.days.count == 3)
+        #expect(await hub.got.flatMap { $0 }.map(\.ev) == ["feed-failed"])
+    }
+
+    @Test func aFirstFeedWithNoDaysEndsTheSpinner() async throws {
+        let g = Glance { try live(days: 0) }
+        g.today(); await g.settled()
+        #expect(g.reading == .failed && g.live == nil)
+    }
+
     @Test func aDayPickedDuringAReadIsKept() async throws {
         let r = Reads(), g = Glance { try await r.next() }
         g.today(); await r.until(1); await r.answer(0, .success(try live())); await g.settled()
@@ -172,7 +192,7 @@ private actor Reads {
     }
 
     @Test func nothingReadAndNothingKeptIsEmpty() throws {
-        for l in [nil, try live(days: 0), try live(hours: [])] {
+        for l in [nil, try live(hours: [])] {
             #expect(FaceTimeline.make(live: l, kept: [], now: now).readings == [FaceReading(date: now)])
         }
     }
@@ -218,9 +238,11 @@ private actor FakeHub {
         await l.failed(reading: FeedError.unreadable)
         await l.failed(reading: FeedError.status(404))
         await l.failed(reading: URLError(.notConnectedToInternet))
+        await l.failed(reading: FeedError.empty)
         let got = await hub.got.flatMap { $0 }
-        #expect(got.map(\.ev) == ["feed-unreadable", "feed-failed", "feed-failed"])
+        #expect(got.map(\.ev) == ["feed-unreadable", "feed-failed", "feed-failed", "feed-failed"])
         #expect(got[1].status == 404 && got[2].level == "warn")
+        #expect(got[3].status == 200 && got[3].level == "error")
     }
 
     @Test func theSameFailureAgainIsOneLineAndTheRestAreBounded() async {
@@ -295,6 +317,51 @@ private actor FakeHub {
         var loads = 0
         p.load = { loads += 1 }
         p.start(); p.finished(); p.ended()
+        #expect(loads == 2 && p.state == .loading)
+    }
+
+    @Test func aPageThatEndsBeforeItIsUpWaitsLongerEachTime() async {
+        let waits = Waits()
+        let p = PageLoader { await waits.add($0) }
+        var loads = 0
+        p.load = { loads += 1 }
+        p.start()
+        for n in 1...3 {
+            p.ended()
+            #expect(p.state == .failed && loads == n, "not at once")
+            while loads < n + 1 { await Task.yield() }
+        }
+        #expect(await waits.asked == [.seconds(5), .seconds(10), .seconds(20)])
+    }
+
+    @Test func aPageThatEndsJustAfterLoadingDoesNotLoop() async {
+        let waits = Waits()
+        var clock = ContinuousClock.now
+        let p = PageLoader(wait: { await waits.add($0) }, now: { clock })
+        var loads = 0
+        p.load = { loads += 1 }
+        p.start(); p.finished(); p.ended()
+        #expect(loads == 2, "the first time, at once")
+        for n in 2...4 {
+            p.finished()
+            clock += .seconds(1)
+            p.ended()
+            #expect(p.state == .failed && loads == n, "not at once")
+            while loads < n + 1 { await Task.yield() }
+        }
+        #expect(await waits.asked == [.seconds(10), .seconds(20), .seconds(40)])
+        // It stays up, so the next end is a new one.
+        p.finished()
+        clock += PageLoader.steady
+        p.ended()
+        #expect(loads == 6 && p.state == .loading)
+    }
+
+    @Test func comingBackTriesAPageThatEndedAtOnce() {
+        let p = PageLoader { _ in try await Task.sleep(for: .seconds(3600)) }
+        var loads = 0
+        p.load = { loads += 1 }
+        p.start(); p.ended(); p.retryNow()
         #expect(loads == 2 && p.state == .loading)
     }
 }

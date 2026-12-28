@@ -17,11 +17,15 @@ public enum Hub {
 
     static func decode(_ data: Data, status: Int) throws -> Live {
         guard status == 200 else { throw FeedError.status(status) }
-        do { return try JSONDecoder().decode(Live.self, from: data) } catch { throw FeedError.unreadable }
+        let live: Live
+        do { live = try JSONDecoder().decode(Live.self, from: data) } catch { throw FeedError.unreadable }
+        // The hub answers 200 with no days while it holds no forecast. There is nothing in that to draw.
+        guard !live.days.isEmpty else { throw FeedError.empty }
+        return live
     }
 }
 
-public enum FeedError: Error, Equatable { case status(Int), unreadable }
+public enum FeedError: Error, Equatable { case status(Int), unreadable, empty }
 
 /// What the watch app is showing and what each press does to it. A press changes this at once; only the read
 /// behind a tap waits for the network.

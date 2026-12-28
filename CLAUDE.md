@@ -25,10 +25,12 @@ wait on disk until the hub has them. **That route is public**, since this app ha
 can hold none, so it takes an event name from the hub's list and numbers, never text: a new `log.add("…")` needs its
 sentence in status-hub `server/lib/surflog.js` `EVENTS`, or it arrives as an unlisted failure.
 
-- The feed, on the watch and in the complication: no answer, a refusal, or a body that does not decode. No
+- The feed, on the watch and in the complication: no answer, a refusal, a body that does not decode, or one with no
+  days (sent as `feed-failed` with status 200: the hub has no forecast), which keeps the last good readings. No
   connection at all is sent as a warning, which is counted and not raised.
 - The phone's page: a load that failed (`PageLoader` tries again after 5 s, doubling to 5 minutes, and at once when
-  the app or the network comes back), a web process iOS ended, a script error on it, and the app's crashes and
+  the app or the network comes back), a web process iOS ended (loaded again at once if the page was up, but with
+  those same waits when it ends again within 5 minutes or before it is up), a script error on it, and the app's crashes and
   hangs (MetricKit). A watch app crash reports nothing here: watchOS has no MetricKit.
 
 ## Everything is computed by the hub

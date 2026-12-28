@@ -53,6 +53,8 @@ public actor FailureLog {
         switch error {
         case FeedError.unreadable: await add("feed-unreadable")
         case FeedError.status(let s): await add("feed-failed", status: s)
+        // The status is what tells it apart: only an answer with no days fails with a 200.
+        case FeedError.empty: await add("feed-failed", status: 200)
         default: await add("feed-failed", code: (error as NSError).code)
         }
     }
