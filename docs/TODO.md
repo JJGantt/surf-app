@@ -57,3 +57,10 @@ and it is the prerequisite, not a nicety.
 **Presentation: a toggle between Surfline's own numbers and the corrected ones.** Showing both is what
 makes the correction auditable — it can be judged against the raw forecast over time instead of
 silently rewriting it.
+
+## Found by a reading of the code on 2026-12-27, not reproduced
+
+- `/api/surf/live` answers 200 with `days: []` when the hub has no snapshot. `Hub.decode` (SurfCore `Feed.swift`) takes
+  it as success, so the watch drops its good readings, spins for ever and reports nothing. Throw when `days` is empty.
+- `PageLoader.ended()` reloads at once every time, so a page whose process dies on each load reloads in a tight loop.
+  Reload at once only after `.shown`; otherwise wait as `failed()` does.
