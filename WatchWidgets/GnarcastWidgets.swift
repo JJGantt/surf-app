@@ -35,7 +35,7 @@ struct SurfEntry: TimelineEntry {
 
 /// What each refresh draws, and when the next is asked for, is `FaceTimeline` (SurfCore).
 struct SurfProvider: TimelineProvider {
-    private static let log = FailureLog(place: "widget")
+    static let log = FailureLog(place: "widget")
     private static let key = "face"
 
     func placeholder(in context: Context) -> SurfEntry {
@@ -122,6 +122,10 @@ struct SurfComplication: Widget {
 
 @main
 struct GnarcastWidgets: WidgetBundle {
+    init() {
+        CrashReport.start { r in Task { await SurfProvider.log.add(r) } }
+    }
+
     var body: some Widget {
         SurfComplication()
         if #available(watchOS 26.0, *) { GnarcastControl() }

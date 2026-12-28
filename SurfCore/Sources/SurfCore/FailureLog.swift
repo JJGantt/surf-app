@@ -19,10 +19,12 @@ public actor FailureLog {
         var times = 1
         var build: Int?
         var t: String
+        /// The errors under it, where it was reported and the steps before it; for a crash, its threads.
+        var diagnostic: CrashReport?
     }
 
     static let cap = 100
-    /// The hub reads 50 lines and 16 KB of one request.
+    /// The hub reads 50 lines and 1 MB of one request. A crash, with every thread, goes alone.
     static let batch = 40
 
     private let place: String
@@ -49,20 +51,30 @@ public actor FailureLog {
 
     /// Why the feed could not be read. No connection at all is the one failure a watch at a beach is expected
     /// to have, so it is counted (`warn`); everything else is raised.
-    public func failed(reading error: Error) async {
+    public func failed(reading error: Error, file: String = #fileID, at: Int = #line) async {
         switch error {
-        case FeedError.unreadable: await add("feed-unreadable")
-        case FeedError.status(let s): await add("feed-failed", status: s)
+        case FeedError.unreadable(let place):
+            var d = CrashReport.failure(error, file: file, line: at)
+            d.decode = place
+            await add("feed-unreadable", diagnostic: d)
+        case FeedError.status(let s): await add("feed-failed", status: s, file: file, at: at)
         // The status is what tells it apart: only an answer with no days fails with a 200.
-        case FeedError.empty: await add("feed-failed", status: 200)
-        default: await add("feed-failed", code: (error as NSError).code)
+        case FeedError.empty: await add("feed-failed", status: 200, file: file, at: at)
+        default: await add("feed-failed", code: (error as NSError).code, error: error, file: file, at: at)
         }
     }
 
-    public func add(_ ev: String, code: Int? = nil, status: Int? = nil, line: Int? = nil, col: Int? = nil) async {
+    /// How an earlier run of the app ended (CrashReport.start), as its line.
+    public func add(_ r: CrashReport) async {
+        let ev = ["crash": "app-crashed", "hang": "app-hung", "ended": "app-ended", "cpu": "app-cpu", "disk": "app-disk"][r.kind] ?? "app-\(r.kind)"
+        await add(ev, code: r.signal, diagnostic: r)
+    }
+
+    public func add(_ ev: String, code: Int? = nil, status: Int? = nil, line: Int? = nil, col: Int? = nil, error: Error? = nil,
+                    diagnostic: CrashReport? = nil, file: String = #fileID, at: Int = #line) async {
         let new = Line(place: place, ev: ev, level: code == NSURLErrorNotConnectedToInternet ? "warn" : "error",
                        code: code, status: status, line: line, col: col, build: build,
-                       t: Date.now.formatted(.iso8601))
+                       t: Date.now.formatted(.iso8601), diagnostic: diagnostic ?? .failure(error, file: file, line: at))
         if !sending, let last = lines.last, last.same(as: new) {
             lines[lines.count - 1].times += 1
         } else {
@@ -80,7 +92,8 @@ public actor FailureLog {
         sending = true
         defer { sending = false }
         while !lines.isEmpty {
-            let out = Array(lines.prefix(Self.batch))
+            let alone = lines.firstIndex { $0.isDeath } ?? Self.batch
+            let out = Array(lines.prefix(max(1, min(alone, Self.batch))))
             guard let body = try? JSONEncoder().encode(["lines": out]), let status = await send(body),
                   (200..<300).contains(status) || status == 400 || status == 413 else { return }
             let gone = Set(out.map(\.id))
@@ -105,8 +118,11 @@ public actor FailureLog {
 }
 
 private extension FailureLog.Line {
+    /// A crash, a hang or a kill: never the same as another, and big.
+    var isDeath: Bool { diagnostic.map { $0.kind != "error" } ?? false }
+
     func same(as o: Self) -> Bool {
-        (place, ev, level, code, status) == (o.place, o.ev, o.level, o.code, o.status)
+        !isDeath && !o.isDeath && (place, ev, level, code, status) == (o.place, o.ev, o.level, o.code, o.status)
             && (line, col, build) == (o.line, o.col, o.build)
     }
 }

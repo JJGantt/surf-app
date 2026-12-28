@@ -25,13 +25,20 @@ wait on disk until the hub has them. **That route is public**, since this app ha
 can hold none, so it takes an event name from the hub's list and numbers, never text: a new `log.add("…")` needs its
 sentence in status-hub `server/lib/surflog.js` `EVENTS`, or it arrives as an unlisted failure.
 
+Every line carries a `CrashReport` (`SurfCore/CrashReport.swift`, **a copy**: it is edited in the health repo, whose
+`responder/README.md` § Crash reports says what it holds and what the watch cannot report): the chain of errors, the
+file and line, and the last steps before it. A new control or request adds a `CrashReport.step("name")`. All three
+processes start it at launch, which is how a crash, a hang or a kill of the phone app, the watch app or the
+complication arrives. `tools/testflight.sh` and the workflow keep each build's symbols before uploading it, and
+upload nothing if they could not.
+
 - The feed, on the watch and in the complication: no answer, a refusal, a body that does not decode, or one with no
   days (sent as `feed-failed` with status 200: the hub has no forecast), which keeps the last good readings. No
   connection at all is sent as a warning, which is counted and not raised.
 - The phone's page: a load that failed (`PageLoader` tries again after 5 s, doubling to 5 minutes, and at once when
   the app or the network comes back), a web process iOS ended (loaded again at once if the page was up, but with
-  those same waits when it ends again within 5 minutes or before it is up), a script error on it, and the app's crashes and
-  hangs (MetricKit). A watch app crash reports nothing here: watchOS has no MetricKit.
+  those same waits when it ends again within 5 minutes or before it is up), and a script error on it, with its kind
+  and its stack as lines and columns.
 
 ## Everything is computed by the hub
 

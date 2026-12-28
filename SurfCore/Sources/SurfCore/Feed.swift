@@ -12,20 +12,22 @@ public enum Hub {
         var req = URLRequest(url: URL(string: host + "/api/surf/live")!, timeoutInterval: 15)
         req.cachePolicy = .reloadIgnoringLocalCacheData
         let (data, resp) = try await URLSession.shared.data(for: req)
-        return try decode(data, status: (resp as? HTTPURLResponse)?.statusCode ?? 0)
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        CrashReport.step("get-live", status)
+        return try decode(data, status: status)
     }
 
     static func decode(_ data: Data, status: Int) throws -> Live {
         guard status == 200 else { throw FeedError.status(status) }
         let live: Live
-        do { live = try JSONDecoder().decode(Live.self, from: data) } catch { throw FeedError.unreadable }
+        do { live = try JSONDecoder().decode(Live.self, from: data) } catch { throw FeedError.unreadable(CrashReport.decoding(error)) }
         // The hub answers 200 with no days while it holds no forecast. There is nothing in that to draw.
         guard !live.days.isEmpty else { throw FeedError.empty }
         return live
     }
 }
 
-public enum FeedError: Error, Equatable { case status(Int), unreadable, empty }
+public enum FeedError: Error, Equatable { case status(Int), unreadable(CrashReport.Decode?), empty }
 
 /// What the watch app is showing and what each press does to it. A press changes this at once; only the read
 /// behind a tap waits for the network.
@@ -65,6 +67,7 @@ public final class Glance: ObservableObject {
     /// a day picked meanwhile.
     public func today() {
         crown = 0
+        CrashReport.step("today")
         // The newest read wins: an older one's answer must not land over it, nor its failure.
         task?.cancel()
         reading = .loading
@@ -87,6 +90,7 @@ public final class Glance: ObservableObject {
     public func swiped(width: Double, height: Double) {
         guard abs(width) > abs(height), abs(width) > 28 else { return }
         pane = min(Self.panes - 1, max(0, pane + (width < 0 ? 1 : -1)))
+        CrashReport.step("pane", pane)
     }
 
     /// The read in flight, for a test to wait on.

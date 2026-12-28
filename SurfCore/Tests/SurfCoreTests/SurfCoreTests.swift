@@ -23,7 +23,7 @@ private func live(days: Int = 3, now: Double = 12.5, hours: [String] = (6..<18).
 
     @Test func aRefusalAndAnUnreadableFeedAreToldApart() {
         #expect(throws: FeedError.status(502)) { try Hub.decode(Data(), status: 502) }
-        #expect(throws: FeedError.unreadable) { try Hub.decode(Data("<html>".utf8), status: 200) }
+        #expect(throws: FeedError.unreadable(.init(type: "corrupted", path: []))) { try Hub.decode(Data("<html>".utf8), status: 200) }
     }
 
     @Test func aFeedWithNoDaysIsAFailure() {
@@ -235,7 +235,7 @@ private actor FakeHub {
 
     @Test func eachKindOfFailureIsNamed() async {
         let hub = FakeHub(204), l = log(hub)
-        await l.failed(reading: FeedError.unreadable)
+        await l.failed(reading: FeedError.unreadable(.init(type: "Double", path: ["days", "0"])))
         await l.failed(reading: FeedError.status(404))
         await l.failed(reading: URLError(.notConnectedToInternet))
         await l.failed(reading: FeedError.empty)
@@ -243,6 +243,22 @@ private actor FakeHub {
         #expect(got.map(\.ev) == ["feed-unreadable", "feed-failed", "feed-failed", "feed-failed"])
         #expect(got[1].status == 404 && got[2].level == "warn")
         #expect(got[3].status == 200 && got[3].level == "error")
+        #expect(got[0].diagnostic?.decode?.path == ["days", "0"])
+        #expect(got[2].diagnostic?.errors?.first == .init(domain: NSURLErrorDomain, code: -1009))
+        #expect(got[1].diagnostic?.at?.hasPrefix("SurfCoreTests/SurfCoreTests.swift:") == true)
+    }
+
+    @Test func aCrashGoesAloneAndIsNeverFoldedIntoAnother() async throws {
+        let hub = FakeHub(nil), l = log(hub)
+        await l.add("feed-failed", code: 1)
+        let crash = try JSONDecoder().decode(CrashReport.self, from: Data(#"{"kind":"crash","signal":5,"steps":[[1,"today"]]}"#.utf8))
+        await l.add(crash); await l.add(crash)
+        await l.add("feed-failed", code: 1)
+        await hub.set(204)
+        await l.flush()
+        let sent = await hub.got.suffix(4)
+        #expect(sent.map { $0.map(\.ev) } == [["feed-failed"], ["app-crashed"], ["app-crashed"], ["feed-failed"]])
+        #expect(sent.dropFirst().first?.first?.diagnostic == crash)
     }
 
     @Test func theSameFailureAgainIsOneLineAndTheRestAreBounded() async {
@@ -288,7 +304,7 @@ private actor FakeHub {
         p.load = { loads += 1 }
         p.start()
         for n in 1...3 {
-            p.failed(code: -1001)
+            p.failed(URLError(.timedOut))
             #expect(p.state == .failed)
             while loads < n + 1 { await Task.yield() }
             #expect(p.state == .loading)

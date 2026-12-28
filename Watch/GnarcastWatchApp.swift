@@ -6,8 +6,13 @@ import WatchKit
 /// serves the surf feed publicly. The phone's page is the live view; this is the glance.
 @main
 struct GnarcastWatchApp: App {
-    @StateObject private var glance = Glance(log: FailureLog(place: "watch"))
+    private static let log = FailureLog(place: "watch")
+    @StateObject private var glance = Glance(log: log)
     @Environment(\.scenePhase) private var phase
+
+    init() {
+        CrashReport.start { [log = Self.log] r in Task { await log.add(r) } }
+    }
 
     var body: some Scene {
         WindowGroup {

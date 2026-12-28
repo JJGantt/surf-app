@@ -1,4 +1,3 @@
-import MetricKit
 import Network
 import SurfCore
 import SwiftUI
@@ -12,7 +11,10 @@ struct GnarcastApp: App {
     private static let log = FailureLog(place: "phone")
     @StateObject private var page = PageLoader(log: log)
     @Environment(\.scenePhase) private var phase
-    private let crashes = Crashes(log: log)
+
+    init() {
+        CrashReport.start { [log = Self.log] r in Task { await log.add(r) } }
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -39,15 +41,18 @@ struct SurfPage: UIViewRepresentable {
     let page: PageLoader
     let log: FailureLog
 
-    /// The page's own uncaught errors, as a place in its script and nothing else. It never throws: an error
-    /// inside a user script reaches the page's own handler with its cause masked.
+    /// The page's own uncaught errors: the kind (`TypeError`) and the places in its script, never the message. It
+    /// never throws: an error inside a user script reaches the page's own handler with its cause masked.
     private static let errors = """
-        addEventListener('error', (e) => { try {
-          webkit.messageHandlers.failure.postMessage([e.lineno | 0, e.colno | 0]);
-        } catch (_) {} });
-        addEventListener('unhandledrejection', () => { try {
-          webkit.messageHandlers.failure.postMessage([0, 0]);
-        } catch (_) {} });
+        (() => {
+          const send = (e, line, col) => { try {
+            const at = [...String(e && e.stack || '').matchAll(/:(\\d+):(\\d+)/g)].slice(0, 30).map((m) => [+m[1], +m[2]]);
+            if (!at.length) at.push([line | 0, col | 0]);
+            webkit.messageHandlers.failure.postMessage({ kind: String(e && e.name || 'unknown').slice(0, 40), at });
+          } catch (_) {} };
+          addEventListener('error', (e) => send(e.error, e.lineno, e.colno));
+          addEventListener('unhandledrejection', (e) => send(e.reason));
+        })();
         """
 
     func makeCoordinator() -> Coordinator { Coordinator(page: page, log: log) }
@@ -97,32 +102,15 @@ struct SurfPage: UIViewRepresentable {
         private func failed(_ error: Error) {
             let e = error as NSError
             guard e.domain == NSURLErrorDomain, e.code != NSURLErrorCancelled else { return }
-            page.failed(code: e.code)
+            page.failed(error)
         }
 
         func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
-            let at = message.body as? [Int] ?? []
-            Task { [log] in await log.add("page-error", line: at.first, col: at.last) }
-        }
-    }
-}
-
-/// Crashes and hangs, which iOS hands over at a later launch. The watch has no MetricKit.
-final class Crashes: NSObject, MXMetricManagerSubscriber, Sendable {
-    private let log: FailureLog
-
-    init(log: FailureLog) {
-        self.log = log
-        super.init()
-        MXMetricManager.shared.add(self)
-    }
-
-    func didReceive(_ payloads: [MXDiagnosticPayload]) {
-        let signals = payloads.flatMap { $0.crashDiagnostics ?? [] }.map { $0.signal?.intValue }
-        let hangs = payloads.flatMap { $0.hangDiagnostics ?? [] }.count
-        Task { [log] in
-            for s in signals { await log.add("app-crashed", code: s) }
-            for _ in 0..<hangs { await log.add("app-hung") }
+            let body = message.body as? [String: Any] ?? [:]
+            let at = body["at"] as? [[Int]] ?? []
+            var d = CrashReport.failure(NSError(domain: "js.\(body["kind"] as? String ?? "unknown")", code: 0))
+            d.trace = at
+            Task { [log, d] in await log.add("page-error", line: at.first?.first, col: at.first?.last, diagnostic: d) }
         }
     }
 }

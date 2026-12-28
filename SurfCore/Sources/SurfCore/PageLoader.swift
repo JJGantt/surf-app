@@ -31,6 +31,7 @@ public final class PageLoader: ObservableObject {
     public func start() {
         retry?.cancel()
         state = .loading
+        CrashReport.step("page-load")
         load()
     }
 
@@ -39,12 +40,14 @@ public final class PageLoader: ObservableObject {
         failures = 0
         shownAt = now()
         state = .shown
+        CrashReport.step("page-shown")
         Task { [log] in await log?.flush() }
     }
 
-    /// The page did not load: `code` when nothing answered, `status` when the hub refused.
-    public func failed(code: Int? = nil, status: Int? = nil) {
-        Task { [log] in await log?.add("page-failed", code: code, status: status) }
+    /// The page did not load: `error` when nothing answered, `status` when the hub refused.
+    public func failed(_ error: Error? = nil, status: Int? = nil) {
+        CrashReport.step("page-failed", status ?? (error as NSError?)?.code ?? 0)
+        Task { [log] in await log?.add("page-failed", code: (error as NSError?)?.code, status: status, error: error) }
         failures += 1
         startLater()
     }
